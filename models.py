@@ -1,72 +1,36 @@
-"""Shared model code for the dog-mood demo (same methods as MAT167_Final_Project.ipynb)."""
+"""Model code for the dog-mood demo (same methods as MAT167_Final_Project.ipynb), without PyTorch.
+
+The two image encoders (DINOv2-base, CLIP ViT-B/16) run as 8-bit ONNX models (see tools/export_onnx.py),
+so the server fits in a 512 MB instance. Everything after the encoders is plain NumPy linear algebra.
+"""
 import os
 import numpy as np
-import torch
-import torchvision.transforms as Tv
 from PIL import Image, ImageOps
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CLASSES = ["angry", "calm", "sleepy", "happy"]
-FOLDER_TO_CLASS = {"angrydogs": "angry", "gooddogs": "calm", "sleepydogs": "sleepy", "smileydogs": "happy"}
-PROMPTS = {
-    "angry":  ["a photo of an angry dog", "a photo of an aggressive dog showing its teeth", "a growling dog"],
-    "calm":   ["a photo of a calm dog", "a photo of a relaxed, attentive dog", "a photo of a good, well-behaved dog"],
-    "sleepy": ["a photo of a sleepy dog", "a photo of a dog sleeping", "a tired dog lying down"],
-    "happy":  ["a photo of a happy dog", "a photo of a smiling dog", "a joyful dog with its mouth open"],
-}
-DINO_NAME, CLIP_NAME = "facebook/dinov2-base", "openai/clip-vit-base-patch16"
 IMG_PX = 64
-DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
-
-IMNET = ((0.485, 0.456, 0.406), (0.229, 0.224, 0.225))
-CLIPN = ((0.48145466, 0.4578275, 0.40821073), (0.26862954, 0.26130258, 0.27577711))
-dino_tf = Tv.Compose([Tv.Resize(256, interpolation=Tv.InterpolationMode.BICUBIC), Tv.CenterCrop(224),
-                      Tv.ToTensor(), Tv.Normalize(*IMNET)])
-clip_tf = Tv.Compose([Tv.Resize(224, interpolation=Tv.InterpolationMode.BICUBIC), Tv.CenterCrop(224),
-                      Tv.ToTensor(), Tv.Normalize(*CLIPN)])
+IMNET = (np.array([0.485, 0.456, 0.406]), np.array([0.229, 0.224, 0.225]))
+CLIPN = (np.array([0.48145466, 0.4578275, 0.40821073]), np.array([0.26862954, 0.26130258, 0.27577711]))
 
 
 def l2n(X):
     return X / np.linalg.norm(X, axis=-1, keepdims=True)
 
 
-def load_backbones():
-    from transformers import AutoModel, CLIPModel, CLIPTokenizer
-    dino = AutoModel.from_pretrained(DINO_NAME).to(DEVICE).eval()
-    clip = CLIPModel.from_pretrained(CLIP_NAME).to(DEVICE).eval()
-    tok = CLIPTokenizer.from_pretrained(CLIP_NAME)
-    return {"dino": dino, "clip": clip, "tok": tok}
-
-
-@torch.no_grad()
-def embed_images(bb, imgs, n=None, batch=16, verbose=False):
-    fd, fc, buf = [], [], []
-
-    def flush():
-        xd = torch.stack([dino_tf(i) for i in buf]).to(DEVICE)
-        xc = torch.stack([clip_tf(i) for i in buf]).to(DEVICE)
-        fd.append(bb["dino"](pixel_values=xd).pooler_output.float().cpu())
-        fc.append(bb["clip"].visual_projection(bb["clip"].vision_model(pixel_values=xc).pooler_output).float().cpu())
-        buf.clear()
-
-    for k, im in enumerate(imgs):
-        buf.append(im)
-        if len(buf) == batch:
-            flush()
-            if verbose and (k + 1) % (batch * 10) == 0:
-                print(f"  embedded {k + 1}/{n}")
-    if buf:
-        flush()
-    return torch.cat(fd).numpy(), torch.cat(fc).numpy()
-
-
-@torch.no_grad()
-def embed_text(bb, prompts):
-    flat = [p for c in CLASSES for p in prompts[c]]
-    t = bb["tok"](flat, padding=True, return_tensors="pt").to(DEVICE)
-    T = bb["clip"].text_projection(bb["clip"].text_model(**t).pooler_output).float().cpu().numpy()
-    T = l2n(T).reshape(len(CLASSES), -1, T.shape[1]).mean(1)       # one averaged text vector per mood
-    return l2n(T)
+# === preprocessing (matches torchvision Resize(short side, BICUBIC) + CenterCrop(224) + Normalize) ===
+def to_input(im, short, mean_std, crop=224):
+    w, h = im.size
+    if w <= h:
+        nw, nh = short, int(short * h / w)
+    else:
+        nw, nh = int(short * w / h), short
+    im = im.resize((nw, nh), Image.BICUBIC)
+    top, left = int(round((nh - crop) / 2.0)), int(round((nw - crop) / 2.0))
+    im = im.crop((left, top, left + crop, top + crop))
+    x = np.asarray(im, dtype=np.float32) / 255.0
+    x = (x - mean_std[0]) / mean_std[1]
+    return x.transpose(2, 0, 1)[None].astype(np.float32)          # 1 x 3 x 224 x 224
 
 
 def pixel_vector(im):
@@ -75,16 +39,12 @@ def pixel_vector(im):
     return np.asarray(im, dtype=np.float64).ravel() / 255.0
 
 
+# === the linear algebra (training happens in the notebook / train_demo_models.py) ===
 def ridge_lstsq_qr(X, Y, lam):
     """min ||XW - Y||_F^2 + lam ||W||_F^2  via QR of the stacked matrix [X; sqrt(lam) I]."""
     n = X.shape[1]
     Q, R = np.linalg.qr(np.vstack([X, np.sqrt(lam) * np.eye(n)]))
     return np.linalg.solve(R, Q.T @ np.vstack([Y, np.zeros((n, Y.shape[1]))]))
-
-
-def svd_bases(F, y, k):
-    """Elden ch. 10: an orthonormal basis (first k left singular vectors) per class."""
-    return np.stack([np.linalg.svd(F[y == c].T, full_matrices=False)[0][:, :k] for c in range(len(CLASSES))])
 
 
 def softmax(z, t=1.0):
@@ -97,15 +57,32 @@ def subspace_scores(B, x):
     return np.array([np.linalg.norm(x - U @ (U.T @ x)) / np.linalg.norm(x) for U in B])
 
 
+def load_session(path):
+    import onnxruntime as ort
+    so = ort.SessionOptions()
+    so.intra_op_num_threads = int(os.environ.get("ORT_THREADS", "1"))   # Render free = 0.1 CPU: more threads only thrash
+    so.inter_op_num_threads = 1
+    so.enable_cpu_mem_arena = False                                     # keeps resident memory low between requests
+    so.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+    return ort.InferenceSession(path, so, providers=["CPUExecutionProvider"])
+
+
 class MoodPredictor:
     def __init__(self, path=os.path.join(HERE, "demo_models.npz")):
-        self.m = dict(np.load(path))
-        self.bb = load_backbones()
+        m = dict(np.load(path))
+        keep = ["pix_bases", "text_emb", "dino_bases", "dino_mu", "dino_sd", "dino_W", "clip_mu", "clip_sd", "clip_W"]
+        self.m = {k: m[k] for k in keep}
+        self.dino = load_session(os.path.join(HERE, "onnx", "dino_int8.onnx"))
+        self.clip = load_session(os.path.join(HERE, "onnx", "clip_int8.onnx"))
+
+    def features(self, im):
+        im = ImageOps.exif_transpose(im).convert("RGB")
+        fd = self.dino.run(None, {"pixel_values": to_input(im, 256, IMNET)})[0][0]
+        fc = self.clip.run(None, {"pixel_values": to_input(im, 224, CLIPN)})[0][0]
+        return im, fd.astype(np.float64), fc.astype(np.float64)
 
     def predict(self, im):
-        im = ImageOps.exif_transpose(im).convert("RGB")
-        fd, fc = embed_images(self.bb, [im])
-        fd, fc = fd[0].astype(np.float64), fc[0].astype(np.float64)
+        im, fd, fc = self.features(im)
         m, out = self.m, []
 
         def add(key, name, how, scores):

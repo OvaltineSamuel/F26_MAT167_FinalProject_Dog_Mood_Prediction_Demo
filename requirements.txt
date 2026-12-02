@@ -1,8 +1,5 @@
-# CPU-only PyTorch (the default PyPI build pulls in ~3 GB of CUDA libraries that a CPU server can't use)
---extra-index-url https://download.pytorch.org/whl/cpu
-torch==2.15.0+cpu
-torchvision==0.29.2+cpu
-transformers==5.25.0
+# No PyTorch: the two image encoders run as 8-bit ONNX models (onnx/), so the app fits in 512 MB
+onnxruntime==1.32.0
 numpy==2.5.4
 pillow==13.0.0
 flask==3.1.3
