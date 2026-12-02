@@ -1,0 +1,255 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>What mood is this dog in?</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,700;12..96,800&family=Gochi+Hand&family=Atkinson+Hyperlegible:wght@400;700&display=swap" rel="stylesheet">
+<style>
+  /* === TOKENS (same math-homework system as the title slide) === */
+  :root {
+    --paper: #fffef9; --grid: #d7e5fb; --rule: #c6d6f2; --margin: #f08d8d;
+    --ink: #1b2a4a; --ink-soft: #4a5875;
+    --red-pen: #e5484d; --blue-pen: #2f6fe4; --highlighter: #ffe14d; --tape: rgba(240,141,141,.55);
+    --angry: #e34948; --calm: #1baf7a; --sleepy: #6250d6; --happy: #eda100;
+    --display: "Bricolage Grotesque", Georgia, sans-serif;
+    --body: "Atkinson Hyperlegible", system-ui, sans-serif;
+    --hand: "Gochi Hand", cursive;
+    --gutter: clamp(44px, 7vw, 120px);
+  }
+  * { box-sizing: border-box; }
+  html { background: var(--paper); }
+  /* graph paper + the red margin line of a homework page */
+  body {
+    margin: 0; min-height: 100vh; color: var(--ink); font: 17px/1.55 var(--body);
+    background:
+      linear-gradient(90deg, transparent calc(var(--gutter) - 30px), var(--margin) calc(var(--gutter) - 30px), var(--margin) calc(var(--gutter) - 27px), transparent calc(var(--gutter) - 27px)),
+      linear-gradient(var(--grid) 1px, transparent 1px) 0 0 / 32px 32px,
+      linear-gradient(90deg, var(--grid) 1px, transparent 1px) 0 0 / 32px 32px,
+      var(--paper);
+  }
+  :focus-visible { outline: 3px solid var(--blue-pen); outline-offset: 3px; }
+
+  /* === HEADER === */
+  header { display: flex; justify-content: space-between; align-items: baseline; gap: 16px; padding: 22px clamp(20px, 4vw, 56px) 6px var(--gutter); }
+  .wordmark { font: 800 24px var(--display); letter-spacing: -.01em; }
+  .wordmark span { font: 400 28px var(--hand); color: var(--red-pen); margin-left: 4px; }
+  header p { margin: 0; color: var(--ink-soft); font: 400 21px var(--hand); }
+
+  /* === LAYOUT === */
+  main {
+    display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: clamp(28px, 5vw, 84px);
+    padding: 8px clamp(20px, 4vw, 56px) 48px var(--gutter); max-width: 1480px;
+  }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+
+  /* === LEFT: question + photo taped inside matrix brackets === */
+  h1 { font: 800 clamp(40px, 5vw, 68px)/1.02 var(--display); letter-spacing: -.025em; margin: 14px 0 16px; }
+  h1 mark {
+    color: inherit; padding: 0 .06em;
+    background: linear-gradient(100deg, transparent 2%, var(--highlighter) 4%, var(--highlighter) 96%, transparent 98%) 0 75% / 100% 45% no-repeat;
+  }
+  .lede { color: var(--ink-soft); margin: 0 0 30px; max-width: 34em; }
+  .matrix { position: relative; margin: 34px 34px 10px; aspect-ratio: 4 / 5; }
+  .matrix::before, .matrix::after {
+    content: ""; position: absolute; top: -22px; bottom: -22px; width: 30px;
+    border: 7px solid var(--ink); border-radius: 7px;
+  }
+  .matrix::before { left: -30px; border-right: none; }
+  .matrix::after { right: -30px; border-left: none; }
+  .photo {
+    position: absolute; inset: 0; background: #fff center 30% / cover no-repeat; transform: rotate(-1.8deg);
+    display: grid; place-items: center; text-align: center; color: var(--ink-soft); padding: 28px;
+    font: 400 24px/1.3 var(--hand);
+    border: 2px dashed var(--rule); box-shadow: 0 12px 26px rgba(27,42,74,.18);
+  }
+  .photo.has-img { color: transparent; border: 0; }
+  .photo.drag { outline: 4px dashed var(--blue-pen); outline-offset: -14px; }
+  .tape { position: absolute; z-index: 1; width: 38%; height: 30px; background: var(--tape); pointer-events: none; }
+  .tape.a { left: -6%; top: -10px; transform: rotate(-14deg); }
+  .tape.b { right: -6%; bottom: -8px; transform: rotate(-12deg); }
+  .xlabel { font: 400 30px var(--hand); color: var(--blue-pen); text-align: center; transform: rotate(-2deg); margin: 18px 0 16px; min-height: 1.3em; }
+
+  .controls { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; }
+  .controls .label { font: 400 24px var(--hand); color: var(--red-pen); width: 100%; }
+  .thumbs { display: flex; gap: 14px; }
+  .thumb {
+    width: 68px; height: 68px; padding: 0; cursor: pointer;
+    border: 4px solid #fff; background: var(--grid) center / cover; box-shadow: 0 3px 8px rgba(27,42,74,.22);
+    transform: rotate(-3deg);
+  }
+  .thumb:nth-child(even) { transform: rotate(3deg); }
+  .thumb[aria-pressed="true"] { outline: 3px solid var(--red-pen); outline-offset: 2px; }
+  .upload {
+    margin-left: auto; font: 700 16px var(--body); color: var(--ink); background: var(--highlighter);
+    border: 2px solid var(--ink); border-radius: 10px; padding: 12px 20px; cursor: pointer;
+    box-shadow: 3px 3px 0 var(--ink); transition: transform .1s, box-shadow .1s;
+  }
+  .upload:active { transform: translate(2px, 2px); box-shadow: 1px 1px 0 var(--ink); }
+  .privacy { color: var(--ink-soft); font-size: 14px; margin-top: 18px; }
+
+  /* === RIGHT: verdict + model ladder === */
+  .verdict { min-height: 140px; padding-top: 18px; border-bottom: 2px solid var(--ink); margin-bottom: 8px; }
+  .verdict h2 { font: 800 clamp(34px, 4vw, 54px)/1.05 var(--display); margin: 0 0 8px; letter-spacing: -.02em; }
+  .verdict p { margin: 0 0 18px; color: var(--ink-soft); }
+  .legend { display: flex; gap: 20px; flex-wrap: wrap; font-size: 15px; margin: 18px 0 4px; color: var(--ink-soft); }
+  .legend i { display: inline-block; width: 13px; height: 13px; border-radius: 3px; margin-right: 7px; vertical-align: -1px; }
+
+  ol.ladder { list-style: none; margin: 0; padding: 0; }
+  .ladder li {
+    display: grid; grid-template-columns: 82px minmax(0, 1fr) 124px; gap: 6px 18px; align-items: center;
+    padding: 18px 0; border-bottom: 1px solid var(--rule);
+  }
+  .lvl { font: 400 22px var(--hand); color: var(--red-pen); transform: rotate(-3deg); }
+  .name { font: 700 19px var(--display); }
+  .how { grid-column: 2; color: var(--ink-soft); font-size: 14.5px; margin-top: -4px; }
+  .acc { grid-column: 3; grid-row: 1; text-align: right; font-size: 14px; color: var(--ink-soft); }
+  .bar { grid-column: 2; display: flex; gap: 2px; height: 18px; border: 2px solid var(--ink); border-radius: 5px; overflow: hidden; background: #fff; }
+  .bar span { height: 100%; width: 0; transition: width .6s cubic-bezier(.2,.7,.2,1); }
+  .pred { grid-column: 3; grid-row: 2 / span 2; text-align: right; font: 800 24px var(--display); }
+  .pred small { display: block; font: 400 14px var(--body); color: var(--ink-soft); }
+  /* the best model gets circled in red pen, like a teacher's mark */
+  .best .how { margin-top: 2px; }
+  .best .name::after {
+    content: "best on the test set"; display: inline-block; margin: 2px 0 2px 12px; padding: 0 12px; vertical-align: 1px; white-space: nowrap;
+    font: 400 19px var(--hand); color: var(--red-pen);
+    border: 2px solid var(--red-pen); border-radius: 50%; transform: rotate(-4deg);
+  }
+  .busy .bar span { opacity: .35; }
+  .error { color: var(--red-pen); }
+  footer { color: var(--ink-soft); font-size: 14px; padding: 0 clamp(20px, 4vw, 56px) 36px var(--gutter); }
+  @media (prefers-reduced-motion: reduce) { .bar span, .upload { transition: none; } }
+</style>
+</head>
+<body>
+<header>
+  <div class="wordmark">Dog mood <span>lab</span></div>
+  <p>MAT 167 final project, Samuel</p>
+</header>
+
+<main>
+  <section aria-labelledby="q">
+    <h1 id="q">What mood is <mark>this dog</mark> in?</h1>
+    <p class="lede">Drop in a dog photo and five classifiers from my project vote on its mood, from raw-pixel SVD to CLIP features with least squares.</p>
+
+    <div class="matrix">
+      <div class="photo" id="photo" role="img" aria-label="No photo yet">Pick one of Bailey's photos below, or drop your own dog photo here.</div>
+      <span class="tape a"></span><span class="tape b"></span>
+    </div>
+    <div class="xlabel" id="xlabel"></div>
+
+    <div class="controls">
+      <span class="label">try Bailey:</span>
+      <div class="thumbs" id="thumbs"></div>
+      <button class="upload" id="pick" type="button">Upload a dog photo</button>
+      <input id="file" type="file" accept="image/*" hidden>
+    </div>
+    <p class="privacy">Photos are processed in memory and never saved.</p>
+  </section>
+
+  <section aria-labelledby="v" aria-live="polite">
+    <div class="verdict">
+      <h2 id="v">Waiting for a dog</h2>
+      <p id="vsub">Each row below is one model. The bar shows how its vote splits across the four moods.</p>
+    </div>
+    <div class="legend" id="legend"></div>
+    <ol class="ladder" id="ladder"></ol>
+  </section>
+</main>
+<footer>Trained on the Kaggle "doggos emotion recognition" dataset (1,198 photos, four moods). Accuracies are from the 399-photo test set.</footer>
+
+<script>
+/* === MODEL LADDER (static info from the notebook's GPU run) === */
+const CLASSES = ["angry", "calm", "sleepy", "happy"];
+const MODELS = [
+  { key: "pixels",   lvl: "Level 1", name: "Raw pixels + SVD bases",   acc: "31.6%" },
+  { key: "dino_svd", lvl: "Level 3", name: "DINOv2 + SVD bases",       acc: "69.4%" },
+  { key: "dino_ls",  lvl: "Level 3", name: "DINOv2 + least squares",   acc: "85.7%" },
+  { key: "clip_zero",lvl: "Level 4", name: "CLIP zero-shot",           acc: "81.2%" },
+  { key: "clip_ls",  lvl: "Level 4", name: "CLIP + least squares",     acc: "96.7%", best: true },
+];
+const $ = (id) => document.getElementById(id);
+const color = (c) => `var(--${c})`;
+
+$("legend").innerHTML = CLASSES.map(c => `<span><i style="background:${color(c)}"></i>${c}</span>`).join("");
+$("ladder").innerHTML = MODELS.map(m => `
+  <li id="m-${m.key}" class="${m.best ? "best" : ""}">
+    <span class="lvl">${m.lvl}</span>
+    <span class="name">${m.name}</span>
+    <span class="acc">${m.acc} on test</span>
+    <span class="how" id="how-${m.key}"></span>
+    <span class="bar" id="bar-${m.key}">${CLASSES.map(c => `<span style="background:${color(c)}"></span>`).join("")}</span>
+    <span class="pred" id="pred-${m.key}">&ndash;</span>
+  </li>`).join("");
+
+/* === RENDER RESULTS === */
+function show(data) {
+  const votes = {};
+  data.models.forEach(r => {
+    const segs = $("bar-" + r.key).children;
+    r.probs.forEach((p, i) => { segs[i].style.width = (p * 100).toFixed(1) + "%"; segs[i].title = `${CLASSES[i]}: ${(p * 100).toFixed(0)}%`; });
+    const top = Math.max(...r.probs);
+    $("pred-" + r.key).innerHTML = `${r.pred}<small>${(top * 100).toFixed(0)}% of its vote</small>`;
+    $("how-" + r.key).textContent = r.how;
+    votes[r.pred] = (votes[r.pred] || 0) + 1;
+  });
+  const [mood, n] = Object.entries(votes).sort((a, b) => b[1] - a[1])[0];
+  const best = data.models.find(r => r.key === "clip_ls");
+  $("v").textContent = n === data.models.length ? `All five models say ${mood}` : `${n} of 5 models say ${mood}`;
+  $("vsub").textContent = `The most accurate model, CLIP + least squares, says ${best.pred}. Answered in ${(data.ms / 1000).toFixed(1)} s.`;
+  $("xlabel").textContent = "x ∈ ℝ³ˣ²²⁴ˣ²²⁴";
+}
+
+async function send(url, body, previewUrl, label) {
+  $("photo").style.backgroundImage = `url("${previewUrl}")`;
+  $("photo").classList.add("has-img");
+  $("photo").setAttribute("aria-label", label);
+  $("v").textContent = "Running five models…";
+  $("vsub").textContent = "This takes a second or two.";
+  $("vsub").classList.remove("error");
+  document.body.classList.add("busy");
+  try {
+    const res = await fetch(url, { method: "POST", body });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "The server couldn't read that photo.");
+    show(data);
+  } catch (e) {
+    $("v").textContent = "No prediction this time";
+    $("vsub").textContent = e.message; $("vsub").classList.add("error");
+  } finally {
+    document.body.classList.remove("busy");
+  }
+}
+
+/* === SAMPLES (Bailey) === */
+fetch("/api/samples").then(r => r.json()).then(({ count }) => {
+  for (let i = 0; i < count; i++) {
+    const b = document.createElement("button");
+    b.className = "thumb"; b.type = "button"; b.style.backgroundImage = `url(/samples/${i}.jpg)`;
+    b.setAttribute("aria-label", `Bailey photo ${i + 1}`); b.setAttribute("aria-pressed", "false");
+    b.onclick = () => {
+      document.querySelectorAll(".thumb").forEach(t => t.setAttribute("aria-pressed", "false"));
+      b.setAttribute("aria-pressed", "true");
+      send(`/api/predict-sample/${i}`, null, `/samples/${i}.jpg`, `Bailey photo ${i + 1}`);
+    };
+    $("thumbs").appendChild(b);
+  }
+});
+
+/* === UPLOAD + DRAG AND DROP === */
+function upload(file) {
+  if (!file) return;
+  document.querySelectorAll(".thumb").forEach(t => t.setAttribute("aria-pressed", "false"));
+  const fd = new FormData(); fd.append("photo", file);
+  send("/api/predict", fd, URL.createObjectURL(file), "Your uploaded photo");
+}
+$("pick").onclick = () => $("file").click();
+$("file").onchange = (e) => upload(e.target.files[0]);
+const ph = $("photo");
+["dragenter", "dragover"].forEach(ev => ph.addEventListener(ev, e => { e.preventDefault(); ph.classList.add("drag"); }));
+["dragleave", "drop"].forEach(ev => ph.addEventListener(ev, e => { e.preventDefault(); ph.classList.remove("drag"); }));
+ph.addEventListener("drop", e => upload(e.dataTransfer.files[0]));
+</script>
+</body>
+</html>
