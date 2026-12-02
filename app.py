@@ -17,12 +17,49 @@ DEFAULT_EXPECTED_MS = int(os.environ.get("DEFAULT_EXPECTED_MS", "15000"))
 
 app = Flask(__name__, static_folder=os.path.join(HERE, "static"), static_url_path="/static")
 app.config["MAX_CONTENT_LENGTH"] = 20 * 1024 * 1024
-print("loading models...", flush=True)
-t0 = time.time()
-predictor = MoodPredictor()
-print(f"models loaded in {time.time() - t0:.1f}s", flush=True)
-LOCK = threading.Lock()                          # one prediction at a time keeps memory flat
-STATS = {"avg_ms": None, "n": 0, "warm": False}
+
+# === per-process state ===
+# gunicorn imports this file in its parent process and then forks the worker that serves requests.
+# A fork copies locks in whatever state they are in, but not the threads holding them, so anything
+# loaded or locked before the fork can be stuck forever in the worker. So the models, the lock and the
+# warm-up are created lazily, inside the process that actually serves requests (keyed by its pid).
+_PROC = {"pid": None}
+_BOOT = threading.Lock()                          # only ever held inside a worker, never across a fork
+
+
+def proc():
+    if _PROC["pid"] != os.getpid():
+        with _BOOT:
+            if _PROC["pid"] != os.getpid():
+                _PROC.clear()
+                _PROC.update(pid=os.getpid(), predictor=None, ready=threading.Event(),
+                             lock=threading.Lock(),           # one prediction at a time keeps memory flat
+                             stats={"avg_ms": None, "n": 0, "warm": False})
+                threading.Thread(target=_load_and_warm, daemon=True).start()
+    return _PROC
+
+
+def _load_and_warm():
+    P = _PROC
+    t0 = time.time()
+    print(f"[pid {os.getpid()}] loading models...", flush=True)
+    P["predictor"] = MoodPredictor()
+    P["ready"].set()
+    print(f"[pid {os.getpid()}] models loaded in {time.time() - t0:.1f}s", flush=True)
+    try:   # one practice prediction so the first visitor doesn't pay the warm-up cost
+        if SAMPLES:
+            _, ms = timed_predict(Image.open(io.BytesIO(SAMPLES[0])))
+            print(f"[pid {os.getpid()}] warm-up prediction: {ms / 1000:.1f}s", flush=True)
+    except Exception as e:
+        print(f"[pid {os.getpid()}] warm-up failed: {e!r}", flush=True)
+    finally:
+        P["stats"]["warm"] = True
+
+
+@app.before_request
+def _start_worker():
+    proc()          # the first request (Render's health check) starts loading in this worker
+
 
 SAMPLES = []
 for f in sorted(glob.glob(os.path.join(SAMPLE_DIR, "*.jpg"))):
@@ -31,30 +68,28 @@ for f in sorted(glob.glob(os.path.join(SAMPLE_DIR, "*.jpg"))):
 print(f"{len(SAMPLES)} Bailey samples loaded", flush=True)
 
 
+class NotReady(Exception):
+    pass
+
+
 def timed_predict(im):
-    with LOCK:
-        t = time.time(); res = predictor.predict(im); ms = (time.time() - t) * 1000
-        # running average of the last few predictions = the progress ring's "expected" time
-        STATS["avg_ms"] = ms if STATS["avg_ms"] is None else 0.7 * STATS["avg_ms"] + 0.3 * ms
-        STATS["n"] += 1
+    P = proc()
+    if not P["ready"].wait(timeout=120):
+        raise NotReady("The models are still loading on the server. Try again in a minute.")
+    if not P["lock"].acquire(timeout=240):
+        raise NotReady("The server is busy with other photos. Try again in a minute.")
+    try:
+        t = time.time(); res = P["predictor"].predict(im); ms = (time.time() - t) * 1000
+        st = P["stats"]  # running average of the last few predictions = the progress ring's "expected" time
+        st["avg_ms"] = ms if st["avg_ms"] is None else 0.7 * st["avg_ms"] + 0.3 * ms
+        st["n"] += 1
+    finally:
+        P["lock"].release()
     return res, ms
 
 
-def warm_up():
-    """Run one sample right after boot (in the background), so the first visitor doesn't pay the warm-up cost."""
-    try:
-        if SAMPLES:
-            _, ms = timed_predict(Image.open(io.BytesIO(SAMPLES[0])))
-            print(f"warm-up prediction: {ms / 1000:.1f}s", flush=True)
-    finally:
-        STATS["warm"] = True
-
-
-threading.Thread(target=warm_up, daemon=True).start()
-
-
 def expected_ms():
-    return int(STATS["avg_ms"] or DEFAULT_EXPECTED_MS)
+    return int(proc()["stats"]["avg_ms"] or DEFAULT_EXPECTED_MS)
 
 
 def open_upload(data):
@@ -82,7 +117,8 @@ def samples():
 
 @app.get("/api/status")
 def status():
-    return jsonify({"warm": STATS["warm"], "expected_ms": expected_ms(), "busy": LOCK.locked()})
+    P = proc()
+    return jsonify({"warm": P["stats"]["warm"], "expected_ms": expected_ms(), "busy": P["lock"].locked()})
 
 
 @app.get("/samples/<int:i>.jpg")
@@ -94,7 +130,10 @@ def sample(i):
 
 def run(im):
     im = ImageOps.exif_transpose(im).convert("RGB"); im.thumbnail((MAX_SIDE, MAX_SIDE))
-    res, ms = timed_predict(im)
+    try:
+        res, ms = timed_predict(im)
+    except NotReady as e:
+        return jsonify({"error": str(e)}), 503
     return jsonify({"models": res, "classes": CLASSES, "ms": int(ms), "expected_ms": expected_ms()})
 
 
@@ -127,4 +166,5 @@ if __name__ == "__main__":
     ap.add_argument("--public", action="store_true", help="listen on 0.0.0.0 instead of localhost")
     ap.add_argument("--port", type=int, default=int(os.environ.get("PORT", 8167)))
     a = ap.parse_args()
+    proc()          # start loading right away when run directly
     app.run(host="0.0.0.0" if a.public else "127.0.0.1", port=a.port, debug=False, threaded=True)
